@@ -1,0 +1,1 @@
+export default {"corePalette":{"distribution":{"blueWhite":0.8,"emeraldGreen":0.1,"warmGold":0.1},"colors":{"blueWhite":["#F0FDFF","#C8F8FF","#67E8F9","#00E5FF"],"emeraldGreen":["#34D399","#10B981"],"warmGold":["#FCD34D","#F59E0B"]},"containment":{"innerRingRadiusRatio":0.88,"clipOverflow":true,"blendMode":"lighter"}}};

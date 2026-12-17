@@ -1,0 +1,8 @@
+{
+  "name": "jarvis-local-desktop",
+  "productName": "Jarvis",
+  "version": "3.8.0",
+  "private": true,
+  "main": "main.cjs",
+  "type": "module"
+}

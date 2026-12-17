@@ -1,0 +1,21 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+test('dictation closes on silence and maximum duration, cancellation resets', async () => {
+  const { createDictation } = await import('../desktop/dictation.js');
+  const ended = [];
+  let now = 0;
+  const d = createDictation({ onEnd: value => ended.push(value) });
+  assert.equal(d.sample(.001, now), false);
+  d.sample(.04, now += 20);
+  assert.equal(d.sample(.001, now += 300), false);
+  assert.equal(d.sample(.001, now += 500), true);
+  assert.equal(ended[0].reason, 'silence');
+  assert.equal(d.sample(.04, now += 100), false);
+  d.cancel();
+  assert.equal(d.sample(.04, now += 100), false);
+  const long = createDictation({ onEnd: value => ended.push(value), maximumMs: 1000, minimumMs: 100 });
+  long.sample(.04, 0);
+  assert.equal(long.sample(.04, 1000), true);
+  assert.equal(ended.at(-1).reason, 'maximum');
+});

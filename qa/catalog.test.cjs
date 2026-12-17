@@ -1,0 +1,21 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const {handle,record,appStatus} = require('../desktop/catalog.cjs');
+test('catalog and clipboard use synthetic adapters', async () => {
+  const rows = await appStatus(async () => { throw Error(); });
+  assert.equal(rows.length,13);assert(rows.some(r=>r.name==='Excel'));
+  assert(rows.every(r=>!r.exists));
+  let value = 'synthetic', approved = false, calls = 0;
+  const ctx = {approve:async()=>approved,clipboard:{readText:()=>{calls++;return value;},writeText:v=>{calls++;value=v;}}};
+  assert.equal(await handle('일반 대화',ctx),null);
+  assert.match(await handle('클립보드 읽어줘',ctx),/취소/);
+  assert.equal(calls,0);
+  approved = true;
+  assert.equal(await handle('클립보드 읽어줘',ctx),'synthetic');
+  assert.match(await handle('클립보드 복사: hello',ctx),/복사/);
+  assert.equal(value,'hello');
+  for(let i=0;i<35;i++) record('대화',i,'성공');
+  record('secret',1,'성공');
+  assert.equal((await handle('도구 이력')).split('\n').length,30);
+});

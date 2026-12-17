@@ -1,0 +1,1 @@
+{"name":"jarvis-startup-ui","private":true,"type":"module","scripts":{"build":"node build.mjs"},"devDependencies":{"@types/react":"19.2.14","@types/react-dom":"19.2.3","esbuild":"0.27.3","react":"19.2.6","react-dom":"19.2.6","tailwindcss":"https://registry.npmjs.org/tailwindcss/-/tailwindcss-4.2.1.tgz","typescript":"5.9.3"}}
