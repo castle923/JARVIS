@@ -1,0 +1,42 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=require('node:path'),os=require('node:os'),crypto=require('node:crypto');
+const {createMemory}=require('../desktop/project-memory.cjs');
+test('encrypted project isolation, parsing, incremental search and restoration',async t=>{
+ const tmp=await fs.mkdtemp(path.join(os.tmpdir(),'jarvis-memory45-'));t.after(()=>fs.rm(tmp,{recursive:true,force:true}));
+ const key=crypto.randomBytes(32);
+ const storage={isEncryptionAvailable:()=>true,encryptString:s=>{const iv=crypto.randomBytes(12),c=crypto.createCipheriv('aes-256-gcm',key,iv);return Buffer.concat([iv,c.getAuthTag?.()||Buffer.alloc(0)]);}};
+ storage.encryptString=s=>{const iv=crypto.randomBytes(12),c=crypto.createCipheriv('aes-256-gcm',key,iv),body=Buffer.concat([c.update(s),c.final()]);return Buffer.concat([iv,c.getAuthTag(),body]);};
+ storage.decryptString=b=>{const c=crypto.createDecipheriv('aes-256-gcm',key,b.subarray(0,12));c.setAuthTag(b.subarray(12,28));return Buffer.concat([c.update(b.subarray(28)),c.final()]).toString();};
+ const a=path.join(tmp,'alpha'),b=path.join(tmp,'beta'),dir=path.join(tmp,'store');
+ await fs.mkdir(a);await fs.mkdir(b);await fs.writeFile(path.join(a,'main.js'),'function alpha(){return 1;}');
+ await fs.writeFile(path.join(a,'bad.json'),'{broken');await fs.writeFile(path.join(a,'.env'),'secret');
+ const m=createMemory({dir,storage,embed:async s=>[s.length,1]});
+ await m.select(a);let st=await m.add('alpha memory');const id=st.records[0].id;
+ await assert.rejects(m.add('비밀번호 1234'));
+ st=await m.index();assert.equal(st.index.files,2);
+ assert((await m.search('alpha')).some(r=>r.source==='기억'));
+ await m.index();await m.edit(id,'alpha edited');
+ await m.select(b);assert.equal((await m.status()).records.length,0);
+ await m.select(a);assert.equal((await createMemory({dir,storage}).status()).records[0].text,'alpha edited');
+ await m.remove(id);assert.equal((await m.status()).records.length,0);
+ await m.deselect();assert.equal((await m.status()).project,null);
+});
+
+test('revalidates changed and deleted files and searches the middle and end',async t=>{
+ const tmp=await fs.mkdtemp(path.join(os.tmpdir(),'jarvis-memory45-recheck-'));t.after(()=>fs.rm(tmp,{recursive:true,force:true}));
+ const project=path.join(tmp,'project');await fs.mkdir(project);
+ const storage={isEncryptionAvailable:()=>true,encryptString:s=>Buffer.from(s).map(n=>n^123),decryptString:b=>Buffer.from(b).map(n=>n^123).toString()};
+ const file=path.join(project,'long.txt');
+ await fs.writeFile(file,'prefix '.repeat(2000)+' uniqueMiddleNeedle '+' tail '.repeat(2000)+' uniqueEndNeedle');
+ const m=createMemory({dir:path.join(tmp,'store'),storage});
+ await m.select(project);assert.match(await m.projectScope(),/^[a-f0-9]{64}$/);
+ await m.index();assert((await m.search('uniqueEndNeedle')).some(r=>r.source==='long.txt'));
+ await fs.writeFile(file,'changed');assert.equal((await m.search('uniqueEndNeedle')).length,0);
+ await m.index();assert((await m.search('changed')).length);
+ await fs.unlink(file);assert.equal((await m.search('changed')).length,0);
+ assert.equal((await m.index()).index.files,0);
+ const original=path.join(tmp,'outside.txt');await fs.writeFile(original,'outside secret');
+ await fs.link(original,path.join(project,'linked.txt'));
+ assert.equal((await m.index()).index.files,0);
+ await m.deselect();assert.equal(await m.projectScope(),'');
+});

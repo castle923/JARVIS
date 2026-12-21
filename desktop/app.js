@@ -20,6 +20,22 @@ function continuing(active){
   for(let i=0;i<3;i++)continuation.append(document.createElement('i'));
   reply.parentElement.append(continuation);
 }
+let resumeButton=null,resuming=false;
+function clearResume(){resumeButton?.remove();resumeButton=null;}
+function offerResume(node){
+  clearResume();
+  const b=document.createElement('button');
+  b.type='button';b.className='resumeLive';b.textContent='이어서 작성';
+  b.title='현재 Live 대화에 새 요청을 보냅니다.';
+  b.onclick=async()=>{
+    if(resuming||b!==resumeButton||state!=='idle')return;
+    if(!online||$('onlineMode').value!=='live'){notify('Live 모드를 선택한 뒤 이어서 작성해 주세요.',true);return;}
+    if($('text').value.trim()){notify('입력 중인 문장을 먼저 보내거나 지워 주세요.',true);return;}
+    resuming=true;b.disabled=true;
+    try{await submit('이어서 작성',true);}finally{resuming=false;b.disabled=false;}
+  };
+  node.parentElement.append(b);resumeButton=b;
+}
 function liveUsage(node,usage){
   if(!usage||!node?.parentElement)return;
   const details=document.createElement('details');details.className='liveUsage';
@@ -27,7 +43,9 @@ function liveUsage(node,usage){
   const body=document.createElement('div');
   const number=v=>Number.isFinite(v)&&v>=0?v.toLocaleString('ko-KR',{maximumFractionDigits:10}):'미확인';
   body.textContent=['입력 '+number(usage.input),'출력 '+number(usage.output),
-    '추정 비용 USD '+number(usage.costUsd),'호출 '+number(usage.requests)].join(' · ');
+    '추정 비용 USD '+number(usage.costUsd),'호출 '+number(usage.requests),
+    '캐시 읽기 '+number(usage.cacheRead),'캐시 쓰기 '+number(usage.cacheWrite),
+    '추가 비용 USD '+number(usage.extraUsd)].join(' · ');
   details.append(summary,body);node.parentElement.append(details);
 }
 let savedModel='gemma4:12b',online=false;
@@ -157,11 +175,13 @@ async function restoreConversation(){
       if(eligible)playback(content,text);
       if(incomplete){const note=document.createElement('p');note.className='incompleteReply';note.textContent=incomplete;content.parentElement.append(note);}
       if(kind==='live')liveUsage(content,usage);
+      if(kind==='live'&&incomplete)offerResume(content);
     }
     scroll();
   }catch{notify('이전 대화를 불러오지 못했습니다. 저장된 기록은 유지됩니다.');}
 }
 function row(role,text,restoring=false){
+  if(role==='user'&&!(resuming&&text==='이어서 작성'))clearResume();
   const line=document.createElement('div');
   line.className='line '+role;
   if(role==='assistant'){
@@ -503,6 +523,7 @@ async function submit(text,direct=false){
     const result=answer?.text||(answer?.incomplete?reply.textContent:answer);
     if(!result?.trim())throw Error('empty');
     if(answer.storageError)notify('이 답변을 저장하지 못했습니다. 창을 닫으면 사라질 수 있습니다.');
+    if(answer.kind==='model'&&answer.modelName)reply.previousElementSibling.textContent='로컬 · '+answer.modelName;
     if(answer.kind==='live')reply.previousElementSibling.textContent=answer.modelName?'Live · '+answer.modelName:'Live';
     if(answer.kind==='live'||answer.kind==='model'||(answer.kind==='online'&&!answer.image))reply=formatReply(reply,result.trim());
     else reply.textContent=result.trim();
@@ -510,7 +531,9 @@ async function submit(text,direct=false){
     if(typeof answer.incomplete==='string'&&answer.incomplete.trim()){
       const note=document.createElement('p');note.className='incompleteReply';note.textContent=answer.incomplete;
       reply.parentElement.append(note);
+      if(answer.kind==='live')offerResume(reply);
     }
+    if(resuming&&!answer.incomplete&&answer.historyEligible===true)clearResume();
     if(answer.kind==='live')liveUsage(reply,answer.usage);
     desk.finish();
     if(answer.kind==='developer'){
@@ -547,12 +570,14 @@ async function submit(text,direct=false){
     if(job!==token)return;
     continuing(false);
     desk.finish('error');
-    reply.textContent=reply.textContent.trim() ? reply.textContent.trim()+'\n\n[연결이 끊겨 답변이 중단되었습니다.]' : '답변을 받지 못했습니다.';
+    const partial=reply.textContent.trim();
+    reply.textContent=partial ? partial+'\n\n[연결이 끊겨 답변이 중단되었습니다.]' : '답변을 받지 못했습니다.';
+    if(useLive&&partial)offerResume(reply);
     reply=null;
-    if(!$('text').value){$('text').value=text;voiceDraft=fromVoice;}
+    if(!$('text').value&&!(useLive&&(partial||resuming))){$('text').value=text;voiceDraft=fromVoice;}
     setState('idle');
     notify('모델 연결을 확인한 뒤 다시 보내 주세요.');
-  }
+  }finally{if(useLive)window.dispatchEvent(new Event('live-budget-refresh'));}
 }
 async function microphone(){
   if(!connected)return;
@@ -718,7 +743,8 @@ bridge.listen('status',async(stage,info)=>{
     for(const model of info.models){
       $('model').add(new Option({'qwen3:14b':'Qwen3 · 14B','gemma4:12b':'Gemma 4 · 12B'}[model]||'Qwen3 · 4B',model));
     }
-    if(info.models.includes(savedModel))$('model').value=savedModel;
+    $('model').add(new Option('자동 · 로컬','auto'));
+    if(savedModel==='auto'||info.models.includes(savedModel))$('model').value=savedModel;
     savedModel=$('model').value;warmModel();
     await restoreConversation();
     if(state==='closing'||token!==job)return;
@@ -776,6 +802,10 @@ window.addEventListener('beforeunload',()=>{wake.stop();releaseAudio();});
 refresh();
 bridge.action('connect');
 
+window.addEventListener('jarvis-project-changed',async()=>{
+  desk.clear();clearResume();messages=[];restored=false;$('history').replaceChildren();document.body.classList.remove('has-chat');
+  await restoreConversation();refresh();
+});
 const queued=setupMonitor({submit,notify,cancel});
 $('networkMode').onclick=async()=>{
   if(!connected||state!=='idle')return;

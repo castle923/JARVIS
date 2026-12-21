@@ -1,9 +1,41 @@
 'use strict';
 const organizer = require('./organizer.cjs');
+const {scheduleDAG}=require('./scheduler.cjs');
 const adapters = [
   organizer, require('./sheet.cjs'), require('./integrations.cjs'),
   require('./windows.cjs')
 ];
+const parallelReads=new Map([['모니터 목록','monitors'],['시스템 음량','volume'],['도구 상태','tool_status'],['현재 CPU 사용량 알려줘','cpu']]);
+async function goalRead(id,safe,tools=[...adapters.slice(0,-1),...(safe.extraTools||[]),adapters.at(-1)]){
+    const pc=safe,text=[...parallelReads].find(pair=>pair[1]===id)?.[0];
+    if(!text)throw Error('허용되지 않은 조회');
+    let answer=null;
+    try{for(const adapter of tools){pc.signal.throwIfAborted();answer=await adapter.handle(text,safe);if(answer!==null)break;}}catch{pc.signal.throwIfAborted();}
+    const confirmed=id==='tool_status'?answer?.startsWith?.('앱 경로 확인'):id==='monitors'?/^모니터 \d+ · \d+×\d+/.test(answer):id==='cpu'?/^CPU 사용률 \d+%$/.test(answer):/^시스템 음량 (?:100|[1-9]?\d)%$/.test(answer);
+    const ok=!!confirmed&&typeof answer==='string'&&!!answer.trim();
+
+    return {ok,verified:ok,text:ok?answer:''};
+}
+async function parallel(input,pc,tools){
+  const raw=input.trim().replace(/^자비스(?:야)?[,，]?\s+/,'').replace(/^동시에\s*[:：]/,'');
+  const steps=raw.split(/\s*\+\s*/).map(s=>normalize(s.trim()));
+  if(steps.length<2||steps.length>4||new Set(steps).size!==steps.length||steps.some(s=>!parallelReads.has(s)))
+    return '실행하지 않았습니다. 동시에 실행할 서로 다른 안전 조회 2~4개를 지정해 주세요.';
+  const safe=Object.create(pc,{approve:{value:async()=>false}});
+  const goal=pc.goals?await pc.goals.create('안전 조회',steps.map(text=>({id:parallelReads.get(text)}))):null;
+  const nodes=steps.map(text=>({id:parallelReads.get(text),depends:[],resources:[parallelReads.get(text)],kind:'read'}));
+  const scheduleContext=Object.create(pc,{agentEvent:{value:event=>pc.agentEvent?.({...event,tool:event.tool==='volume'?'system_volume':event.tool,stage:event.stage==='execution'?'read':event.state==='success'?'result':'error',state:event.state==='success'?'done':event.state})}});
+  let outcome;
+  try{outcome=await scheduleDAG(nodes,scheduleContext,async node=>{
+    if(goal)await pc.goals.checkpoint(goal.id,{id:node.id,state:'RUNNING'});
+    const {ok,text:answer}=await goalRead(node.id,safe,tools);
+    const text=steps.find(s=>parallelReads.get(s)===node.id);
+    if(goal)await pc.goals.checkpoint(goal.id,{id:node.id,state:ok?'COMPLETED':'FAILED',summary:ok?answer.match(/(?:^|\s)(100|[1-9]?\d)%$/)?.[1]?.concat('%'):undefined});
+    return {ok,verified:ok,text:text+' · '+(ok?answer:'조회 결과를 확인하지 못했습니다.')};
+  });}finally{if(goal&&pc.signal.aborted)await pc.goals.cancel(goal.id);}
+  const results=outcome.results.map(x=>x.result.text);
+  return results.join('\n\n');
+}
 
 function plan(input) {
   const text=input.trim().replace(/^자비스(?:야)?[,，]?\s+/,'');
@@ -33,6 +65,8 @@ function normalize(text){
 // Only split a user-declared sequence. Tool output and model replies never become new commands.
 async function execute(input,pc,tools=adapters){
   pc.signal.throwIfAborted();
+  if(/^(?:자비스(?:야)?[,，]?\s+)?동시에\s*[:：]/.test(input.trim()))
+    return parallel(input,pc,tools===adapters&&pc.extraTools?[...adapters.slice(0,-1),...pc.extraTools,adapters.at(-1)]:tools);
   // Store only the directory the user selects. Never treat a saved path as a command.
   if (/^(?:앞으로\s*)?이 폴더를 (?:작업 폴더|프로젝트)(?:로|라고) 기억해\s*줘[.!]?$/.test(input.trim())) {
     const pick=await pc.dialog.showOpenDialog(pc.win,{properties:['openDirectory'],title:'작업 폴더 선택'});
@@ -119,4 +153,4 @@ async function execute(input,pc,tools=adapters){
   }
   return results.join('\n\n');
 }
-module.exports={execute,plan,normalize};
+module.exports={goalRead,execute,plan,normalize};

@@ -1,5 +1,8 @@
 const {contextBridge,ipcRenderer,webUtils}=require('electron');
 contextBridge.exposeInMainWorld('jarvis',{
+  intelligence:()=>ipcRenderer.invoke('intelligence'),
+  agentStatus:()=>ipcRenderer.invoke('agentStatus'),
+  budget:()=>ipcRenderer.invoke('budget'),
   liveKey:(action,key,workspace)=>ipcRenderer.invoke('liveKey',action,key,workspace),
   metrics:()=>ipcRenderer.invoke('metrics'),
   bootMemory:async()=>({...await ipcRenderer.invoke('bootMemory'),isolated:process.sandboxed===true&&process.contextIsolated===true}),

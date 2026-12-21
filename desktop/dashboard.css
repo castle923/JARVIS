@@ -232,6 +232,16 @@ body[data-theme=attacker] #artifact{--accent:#ff958f;background:#210f16;border-c
 #workMetrics,#workDetail,#workSummary{font-variant-numeric:tabular-nums;white-space:pre-line}
 #workDetail{min-height:0;max-height:36vh;overflow:auto;overflow-wrap:anywhere;user-select:text;flex:0 1 auto}
 #workDetail:focus-visible{outline:2px solid var(--accent)}
+#budgetPanel{border-block-start:1px solid #687487;padding-top:10px;overflow-wrap:anywhere}
+#budgetPanel p,#budgetRecent{white-space:pre-line;font-variant-numeric:tabular-nums}
+#budgetRecent{max-height:22vh;overflow:auto;padding-inline-start:22px}
+#budgetWarning:not(:empty){color:#ffd195}
+#budgetPanel summary,.resumeLive{cursor:pointer}
+#agentTimeline summary{cursor:pointer}
+#agentSteps{padding-inline-start:25px;max-height:22vh;overflow:auto;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+#agentSteps li+li{margin-top:4px}
+#agentTimeline :focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+#history .resumeLive{border:1px solid currentColor;border-radius:4px;height:auto;padding:4px 9px;color:var(--ink)}
 #bootHud #workOpen{font-size:12px}
 @media(min-width:901px){
  #bootHud.live{grid-template-rows:clamp(52px,9vh,78px) minmax(0,1fr) clamp(148px,20vh,160px) clamp(26px,4vh,36px)}
@@ -277,6 +287,14 @@ body:not([data-theme=attacker]):is([data-state=listening],[data-state=thinking],
 #workPanel #workDetail,#workPanel label{color:#a9c2d7;font-size:13px}
 #workPanel :focus-visible{outline:2px solid #67e8f9;outline-offset:2px}
 #workPanel>*{flex-shrink:0}
+#intelligencePanel details{border-top:1px solid #345069;padding:8px 0;min-width:0}
+#intelligencePanel summary{cursor:pointer;font-weight:600}
+#intelligencePanel details>div,#intelligencePanel label{margin-block:7px;display:block}
+#intelligencePanel details>.work-actions{display:flex}
+#intelligencePanel input{min-width:0;flex:1 1 140px;padding:5px 8px;background:#081522;color:inherit;border:1px solid #506d83}
+#intelligencePanel article{padding:7px 0;border-bottom:1px solid #2a4158}
+#intelligencePanel p{white-space:pre-line;overflow-wrap:anywhere;user-select:text}
+#intelligenceConfirm{border:1px solid #dcac67;padding:8px}
 @media(max-height:600px){#workPanel{padding:14px;gap:8px}}
 
 #workPanel #queueItems:empty,#workPanel #workDetail:empty{display:none}

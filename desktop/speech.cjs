@@ -1,5 +1,6 @@
 'use strict';
 const {spawn}=require('node:child_process');
+const ledger=require('./resource-ledger.cjs');
 const {stat}=require('node:fs/promises');
 const path=require('node:path');
 const api=require('./api.cjs');
@@ -38,6 +39,7 @@ function supertonic(request,signal,log){
   return new Promise((resolve,reject)=>{
     const child=spawn(wsl,['-d','Ubuntu-24.04','--cd',__dirname,'--exec',python,'-I','-B','./supertonic.py','--watch-stdin'],
       {windowsHide:true,cwd:__dirname,stdio:['pipe','pipe','pipe']});
+    ledger.track(child,'speech-worker');
     const worker=child.pid;
     log('synthesis-start',{worker,path:wsl});
     let length=0,done=false,info='';

@@ -37,13 +37,14 @@ function createConversation(state,safeStorage){
   if(!valid(record))throw Error('대화 기록 형식이 올바르지 않습니다.');
   const records=list();
   records.push({question:record.question,text:record.text,kind:record.kind,eligible:record.eligible,
+    ...(record.scope?{scope:record.scope}:{}),
     ...(record.kind==='live'&&record.usage?{usage:record.usage}:{}),
     ...(record.incomplete?{incomplete:record.incomplete}:{})});
   save(records);
  }
- function reset(){list();save([]);}
- function history(kind){
-  return list().filter(r=>r.eligible&&r.kind===kind&&r.question.trim()&&r.text.trim()).slice(-12)
+ function reset(scope=''){save(list().filter(r=>(r.scope||'')!==scope));}
+ function history(kind,scope=''){
+  return list().filter(r=>(r.scope||'')===scope&&r.eligible&&r.kind===kind&&r.question.trim()&&r.text.trim()).slice(-12)
    .flatMap(r=>[{role:'user',content:r.question},{role:'assistant',content:kind==='model'?r.text.slice(-100000):r.text}]);
  }
  return {list,append,reset,history};
