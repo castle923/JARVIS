@@ -139,7 +139,7 @@ async function consume(reader,caller,timer,refresh,onDelta,model,maxChars,usage)
  return reason;
 }
 
-function createLive(state,safeStorage,fetcher=fetch){
+function createLive(state,safeStorage,fetcher=fetch,ledger){
  const root=path.resolve(state),file=path.join(root,'anthropic-live.enc');
  let listed=null,generation=0;
  const credentialId=record=>createHash('sha256').update(record.key).update('\0').update(record.workspace).digest('hex');
@@ -278,8 +278,11 @@ function createLive(state,safeStorage,fetcher=fetch){
   messages.push({role:'user',content:text});
   return messages;
  }
- async function streamRequest(messages,{key,workspace,model},{signal,onDelta,maxTokens,system,usage}){
+ async function streamRequest(messages,{key,workspace,model},{signal,onDelta,maxTokens,system,usage,group=randomUUID()}){
   ensureActive(signal);
+  let settle,rejected=false;
+  try{settle=ledger?.reserve(model,messages,system,maxTokens,group);}
+  catch(e){throw new PublicError(/^(단가 미확인|월 예산)/.test(e.message)?e.message:'예산 기록을 확인할 수 없어 Live 요청을 중단했습니다.');}
   const idle=new AbortController(),timer=idle.signal;
   const timeout=setTimeout(()=>idle.abort(),90000);
   const combined=signal?AbortSignal.any([signal,timer]):timer;
@@ -294,6 +297,7 @@ function createLive(state,safeStorage,fetcher=fetch){
    if(combined.aborted){void response.body?.cancel().catch(()=>{});ensureActive(signal,timer);}
    timeout.refresh();
    if(!response.ok){
+    rejected=response.status>=400&&response.status<500;
     const message=await require('./live-check.cjs').failureMessage(response);
     ensureActive(signal,timer);
     throw new PublicError(message);
@@ -307,11 +311,14 @@ function createLive(state,safeStorage,fetcher=fetch){
    try{return await consume(reader,signal,timer,()=>timeout.refresh(),onDelta,model,Math.max(128000,maxTokens*24),usage);}
    catch(error){ensureActive(signal,timer);throw error instanceof ResponseError?error:protocol();}
    finally{combined.removeEventListener('abort',cancel);cancel();reader.releaseLock();}
-  }finally{clearTimeout(timeout);}
+  }finally{
+   clearTimeout(timeout);
+   try{settle?.(usage,rejected);}catch{throw new PublicError('사용량 정산 실패로 예산 예약을 유지합니다.');}
+  }
  }
  async function chat(text,{signal,onDelta,history=[],onUsage,onContinue,onIncomplete}={}){
   ensureActive(signal);
-  const messages=messagesFor(text,history),record=credential(),usages=[];
+  const messages=messagesFor(text,history),record=credential(),usages=[],group=randomUUID();
   const {outputLimit,usageSummary}=require('./live-models.cjs');
   const maxTokens=outputLimit(record.model,record.maxTokens);
   const system=text.trim().length<=80?'짧고 단순한 질문에는 핵심만 간결하게 답하세요. 자세한 설명을 요청했다면 필요한 내용을 충분히 제공하세요.':undefined;
@@ -325,7 +332,7 @@ function createLive(state,safeStorage,fetcher=fetch){
   }
   function run(input,emit){
    const usage={};usages.push(usage);
-   return streamRequest(input,record,{signal,maxTokens,system,usage,onDelta:emit});
+   return streamRequest(input,record,{signal,maxTokens,system,usage,group,onDelta:emit});
   }
   try{
    let reason=await run(messages,publish);

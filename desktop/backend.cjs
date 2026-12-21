@@ -1,6 +1,7 @@
 'use strict';
 
 const { spawn, execFile } = require('node:child_process');
+const ledger=require('./resource-ledger.cjs');
 const { join } = require('node:path');
 const { createInterface } = require('node:readline');
 const { promisify } = require('node:util');
@@ -90,6 +91,7 @@ function createBackend({ spawnProcess = spawn, verifyListeners = checkListeners,
           '--exec', '/usr/bin/python3', './desktop/session.py'], {
           windowsHide: true, cwd: root, stdio: ['pipe', 'pipe', 'ignore'],
         });
+        ledger.track(child,'wsl-backend');
         state.child = child;
         let failure;
         let confirming = false;

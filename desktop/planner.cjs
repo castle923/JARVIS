@@ -1,4 +1,5 @@
 const speed=require('./local-speed.cjs');
+const {schedule}=require('./scheduler.cjs');
 'use strict';
 const apps=require('./pc-apps.cjs');
 const docs=require('./documents.cjs');
@@ -120,11 +121,13 @@ async function run(text,ctx,choose=propose){
  const description=actions.map(({id,args},i)=>(i+1)+'. '+(args.app||'')+' '+labels[id]).join('\n');
  if(actions.length>1&&!await ctx.approve('작업 순서 확인',description+'\n변경 직전에 대상을 다시 확인합니다.'))return '실행하지 않았습니다. 계획을 취소했습니다.';
  const reports=[];
+ const goal=ctx.goals?await ctx.goals.create('복합 작업',actions.map(a=>({id:a.id}))):null;
  let output='',file,web;
- for(const [i,{id,args}] of actions.entries()){
-  await ctx.checkpoint?.();ctx.signal.throwIfAborted();
+ let executed;
+ try{executed=await schedule(actions,ctx,async({id,args},i)=>{
   const label=(i+1)+'/'+actions.length+' · '+labels[id];
   ctx.route('plan',label);
+  if(goal)await ctx.goals.checkpoint(goal.id,{id,state:'RUNNING'});
   let result;
   try{
    if(args.fromResult)args.text=output;
@@ -150,15 +153,17 @@ async function run(text,ctx,choose=propose){
     const answer=await control.handle({monitors:'모니터 목록',volume:'시스템 음량',windows:'창 목록'}[id],ctx);
     result={ok:/^(?:모니터 \d|시스템 음량 \d|.* · PID \d)/.test(answer),text:answer};
    }else result=await apps.run(id,args,ctx);
-  }catch{ctx.signal.throwIfAborted();result={ok:false,text:'결과를 확인할 수 없습니다.'};}
+  }catch{ctx.signal.throwIfAborted();result={ok:false,denied:true,text:'결과를 확인할 수 없습니다.'};}
   ctx.signal.throwIfAborted();
-  if(result?.ok!==true||!result.text){
-   ctx.route('error',label+' · 중단');
-   reports.push(label+' · '+(result?.text||'결과 미확인')+'\n이후 단계는 실행하지 않았습니다.');break;
-  }
+  if(goal)await ctx.goals.checkpoint(goal.id,{id,state:result?.ok===true&&typeof result.text==='string'&&result.text.trim()?'COMPLETED':'FAILED'});
+  if(result?.ok&&['summarize','status','digest','monitors','volume','windows'].includes(id))output=result.text;
+  return result;
+ },{sequential:/(?:순서대로|차례로|먼저|그다음|그 다음|이후|그 후|하고 나서|다음에)/.test(text)});}finally{if(goal&&ctx.signal.aborted)await ctx.goals.cancel(goal.id);}
+ for(const {action:{id},index:i,result} of executed){
+  const label=(i+1)+'/'+actions.length+' · '+labels[id];
+  if(result?.ok!==true||!result.text){ctx.route('error',label+' · 중단');reports.push(label+' · '+(result?.text||'결과 미확인')+'\n이후 묶음은 실행하지 않았습니다. 같은 묶음의 독립 조회는 이미 실행됐을 수 있습니다.');break;}
   if(['summarize','status','digest','monitors','volume','windows'].includes(id))output=result.text;
-  reports.push(label+'\n'+result.text);
-  ctx.route('result',label+' · 결과 확인');
+  reports.push(label+'\n'+result.text);ctx.route('result',label+' · 결과 확인');
  }
  return reports.join('\n\n');
 }

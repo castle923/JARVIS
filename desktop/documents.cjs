@@ -150,6 +150,7 @@ async function run(action, args = {}, ctx) {
             if (await fs.readFile(file, 'utf8') !== args.text)
                 throw Error('저장 결과 미확인');
             previous = {file,stat:await snapshot(file)};
+            await ctx.onArtifact?.(file,args.text);
             ctx.onSavedDocument?.({name:path.basename(file),text:args.text});
             return { ok: true, text: '새 문서를 저장했습니다: ' + file };
         }
@@ -185,4 +186,4 @@ async function handle(text, ctx) {
         return (await run('reopen', {}, ctx)).text;
     return null;
 }
-module.exports = { handle, run };
+module.exports = { handle, run, readDocx, checkLocal };

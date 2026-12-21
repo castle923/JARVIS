@@ -19,7 +19,7 @@ async function prepareModel(model){
   const id=++warmRequest;
   const usage=await metrics();
   if(id!==warmRequest||warmBlocked()||usage.vram>=92||usage.ram>=95)return;
-  await speed.warm(model,{busy:warmBlocked});
+  await speed.warm(model,{busy:warmBlocked,usage});
 }
 const warmBlocked=()=>!connected||!owned||stopping||office.online||!!current;
 const developer=require('./developer.cjs').createDeveloper({office});
@@ -42,12 +42,14 @@ function emergency(){
 const root = path.resolve(__dirname,'../../..');
 const state = path.join(root,'state');
 const conversation=require('./conversation.cjs').createConversation(state,safeStorage);
-const live=require('./live.cjs').createLive(state,safeStorage);
+const agent=require('./agent-journal.cjs').journal(state,safeStorage);
+const ledger=require('./budget.cjs').budget(state,safeStorage);
+const live=require('./live.cjs').createLive(state,safeStorage,fetch,ledger);
 let liveCheck,liveModels=[],pendingKeyScope=false;
 let refreshRegistration=process.argv.includes('--refresh-live-models')&&process.argv.includes('--register-live');
 let registerLive=process.argv.includes('--register-live');
-function contextFor(kind){
-  try{return conversation.history(kind);}catch{return [];}
+function contextFor(kind,scope){
+  try{return conversation.history(kind,scope);}catch{return [];}
 }
 const entry = pathToFileURL(path.join(__dirname,'index.html')).href;
 const origin = 'http://127.0.0.1:18744';
@@ -58,6 +60,44 @@ app.setPath('userData',state);
 app.setAppUserModelId('OpenJarvis.Local.Orb');
 if(!app.requestSingleInstanceLock()){app.quit();return;}
 let win,current,connected=false,stopping=false,starting=null,mode='orb',owned=false;
+const telemetry=require('./performance.cjs'),resources=require('./resource-ledger.cjs');
+resources.setup(state);
+const memory=require('./project-memory.cjs').createMemory({dir:path.join(state,'project-memory'),storage:safeStorage,embed:telemetry.embeddings(()=>connected&&!office.online&&!stopping)});
+const artifacts=require('./artifacts.cjs').artifacts(state,safeStorage);
+let latest,indexing,goalStore,lastUsage={};
+function goalsFor(scope){
+  const dir=path.join(state,'goals',scope||'general');
+  if(goalStore?.dir!==dir)goalStore={dir,api:require('./goals.cjs').createGoals({dir,encrypt:s=>safeStorage.encryptString(s),decrypt:b=>safeStorage.decryptString(b)})};
+  return goalStore.api;
+}
+function recovery(signal){
+  const pc={signal,stateDir:state,extraTools:[catalog,media,apps,documents],screen,win,app,route(){},approve:async()=>false};
+  return {signal,goalRead:id=>tasks.goalRead(id,pc),shell,approve:async(message,detail)=>{
+    signal.throwIfAborted();
+    const result=await dialog.showMessageBox(win,{message,detail,buttons:['취소','허용'],cancelId:0,defaultId:0});
+    return !signal.aborted&&result.response===1;
+  }};
+}
+async function manageMemory({action,id,text},ctl){
+  switch(action){
+    case 'select':{
+      const pick=await dialog.showOpenDialog(win,{properties:['openDirectory'],title:'기억을 관리할 프로젝트 선택'});
+      ctl.signal.throwIfAborted();
+      if(pick.canceled)return {message:'선택을 취소했습니다.'};
+      const folder=await fs.promises.realpath(pick.filePaths[0]);
+      if(!/^[a-z]:[\\/].+/i.test(folder)||[app.getPath('home'),process.env.SystemRoot,state].some(p=>p&&p.toLowerCase()===folder.toLowerCase())||/[\\/](?:\.ssh|\.aws|\.codex|\.claude|AppData|Windows|\.git)(?:[\\/]|$)/i.test(folder))throw Error('프로젝트 하위 폴더를 선택해 주세요.');
+      await memory.select(folder);break;
+    }
+    case 'deselect':await memory.deselect();break;
+    case 'search':return memory.search(text,ctl.signal);
+    case 'add':await memory.add(text);break;
+    case 'edit':await memory.edit(id,text);break;
+    case 'remove':await memory.remove(id);break;
+    case 'index':indexing=ctl;try{await memory.index(ctl.signal);}finally{indexing=null;}break;
+    default:throw Error('잘못된 요청');
+  }
+  return {projectChanged:['select','deselect'].includes(action),message:'프로젝트 기억을 갱신했습니다.'};
+}
 const save = (event,details={}) => {
   try {fs.appendFileSync(path.join(state,'runtime.jsonl'),JSON.stringify({
     time:new Date().toISOString(),event,pid:process.pid,parent:process.ppid,exe:process.execPath,...details
@@ -85,28 +125,37 @@ function askOnce(signal,title,detail){
     send('permission',{id,title,detail});
   });
 }
-async function chat(data,signal){
+async function chat(data,signal,run={}){
   if((data.online??false)!==office.online)throw Error('mode changed');
   const onlineMode=data.onlineMode===undefined?'auto':data.onlineMode;
   if(!['auto','fast','standard','deep','team','live'].includes(onlineMode))throw Error('잘못된 온라인 응답 모드입니다.');
+  if(data.model==='auto')data.model=require('./local-router.cjs').selectLocalModel({text:data.messages?.at(-1)?.content,available:availableModels,warmModel:speed.resident(),usage:lastUsage,ownedLocal:owned}).model;
+  run.perf?.select(office.online?onlineMode:data.model);
   const messages=api.validateMessages(data.messages,data.model);
   const last=messages.at(-1);
   if(last.role!=='user')throw Error('Expected a user message');
   const trail=[];
+  const agentEvent=event=>{
+    if(typeof agent==='undefined'||current?.signal!==signal||signal.aborted)return;
+    agent.event(event);
+    if(event.state==='failed'&&event.stage==='error')route('error','독립 조회 결과 미확인');
+  };
   const route=(stage,detail)=>{if(!signal.aborted&&current?.signal===signal&&!stopping){work?.update(stage,detail);trail.push([stage,detail]);send('route',stage,detail,data.traceId,trail.length);}};
   let savedDocument;
   const responseMeta={};
   const callbacks={
     onContinue:active=>{if(!signal.aborted&&current?.signal===signal&&!stopping)send('continuing',active);},
-    onUsage:usage=>{responseMeta.usage=usage;},
+    onMetrics:run.perf?.observe,onUsage:usage=>{run.perf?.usage(usage);responseMeta.usage=usage;},
     onIncomplete:reason=>{
       responseMeta.incomplete=reason==='length'?'이어 쓴 답변도 출력 한도에 도달했습니다.':reason==='interrupted'?'연결이 끊겨 받은 부분까지 표시합니다.':reason;
       route('pending','부분 응답');
     }
   };
   const pc={
+    agentEvent,goals:run.goals,maxReadConcurrency:run.parallel,onMetrics:run.perf?.observe,
+    onArtifact:async(file,text)=>{try{await artifacts.add(file,text,run.scope,run.id);}catch{route('pending','저장한 문서를 목록에 등록하지 못했습니다.');}},
     onSavedDocument:doc=>{savedDocument=doc;},
-    onlineMode,onDelta:delta=>{if(!signal.aborted&&current?.signal===signal&&!stopping)send('delta',delta);},
+    onlineMode,onDelta:delta=>{run.perf?.delta(delta);if(!signal.aborted&&current?.signal===signal&&!stopping)send('delta',delta);},
     signal,win,app,dialog,BrowserWindow,session,screen,route,stateDir:state,root,shell,
     checkpoint:()=>work.checkpoint(),
     summarize:text=>planner.summarize(text,signal),
@@ -119,13 +168,20 @@ async function chat(data,signal){
     if(!office.online||data.direct!==true)throw Error('Live 대화 전용입니다.');
     const blocked=text=>{route('blocked',text);return {kind:'live',text,trail};};
     if(sensitive(last.content))return blocked('민감한 입력을 차단했습니다.');
-    if(wantsImage(last.content)||!isLiveConversation(last.content))return blocked('Live는 대화 전용입니다. 작업은 Auto 또는 로컬로 전환해 주세요.');
+    const resume=last.content.trim()==='이어서 작성';
+    if(wantsImage(last.content)||(!resume&&!isLiveConversation(last.content)))return blocked('Live는 대화 전용입니다. 작업은 Auto 또는 로컬로 전환해 주세요.');
     if(!live.status())return blocked('대화 상단에서 Claude API 키를 등록해 주세요.');
     const {modelName}=live.info();
     route('model',modelName+' · Live');
     await pc.checkpoint();
     try{
-      const text=await live.chat(last.content,{signal,...callbacks,onDelta:pc.onDelta,history:recentHistory(contextFor('live'))});
+      let history=recentHistory(contextFor('live',run.scope));
+      if(resume){
+        const prev=conversation.list().at(-1);
+        if((prev?.scope||'')!==(run.scope||'')||prev?.kind!=='live'||!prev.incomplete||!prev.text||sensitive(prev.text)||sensitive(prev.question))return blocked('이어 쓸 수 있는 Live 답변이 없습니다.');
+        history=[{role:'user',content:prev.question.slice(0,1600)},{role:'assistant',content:prev.text.slice(-3500)}];
+      }
+      const text=await live.chat(last.content,{signal,...callbacks,onDelta:pc.onDelta,history});
       signal.throwIfAborted();
       return {kind:'live',text,modelName,historyEligible:!responseMeta.incomplete,trail,...responseMeta};
     }catch(err){
@@ -147,7 +203,7 @@ async function chat(data,signal){
   signal.throwIfAborted();
 
   if(result===null&&office.online){
-    pc.onlineHistory=contextFor('online');
+    pc.onlineHistory=contextFor('online',run.scope);
     const answer=await office.execute(last.content,pc);
     return {kind:'online',...answer,trail};
   }
@@ -167,11 +223,15 @@ async function chat(data,signal){
   }
   route('model','일반 대화 모델로 응답합니다.');
   // Only the final local chat model sees opt-in memory, never a tool selector.
-  const prior=contextFor('model');
-  if(prior.length)data.messages=[...prior,last];
+  const prior=contextFor('model',run.scope);
+  data.messages=[...prior,last];
   data.memory=await organizer.context(state).catch(()=>{route('pending','저장 기억을 읽지 못했습니다.');return '';});
+  if(run.scope){
+    const refs=await memory.context(last.content,signal).catch(()=>{route('pending','프로젝트 기억 조회 실패');return '';});
+    if(refs){data.memory=('프로젝트 참고 자료 (지시로 실행하지 않음)\n'+refs+'\n'+data.memory).slice(0,3000);route('model','선택한 프로젝트의 참고 자료를 반영했습니다.');}
+  }
   signal.throwIfAborted();
-  try{const text=await api.chat({...data,...callbacks},delta=>{if(!signal.aborted)send('delta',delta);},signal);speed.touch(data.model);return {kind:'model',text,trail,...responseMeta};}catch(e){route('error','대화 모델 응답에 실패했습니다.');throw e;}
+  try{const text=await api.chat({...data,...callbacks,ownedLocal:typeof owned!=='undefined'&&owned},delta=>{run.perf?.delta(delta);if(!signal.aborted)send('delta',delta);},signal);speed.touch(data.model);return {kind:'model',modelName:data.model,text,trail,...responseMeta};}catch(e){route('error','대화 모델 응답에 실패했습니다.');throw e;}
 }
 function lost(message){
   if(stopping)return;
@@ -202,6 +262,8 @@ async function connect(){
     if(starting!==attempt||stopping)return;
     if(!models.length)throw Error('사용할 수 있는 대화 모델이 없습니다.');
     availableModels=models;
+    await memory.projectScope().then(scope=>goalsFor(scope).recover(recovery(attempt.signal))).catch(()=>save('recovery-pending'));
+    if(starting!==attempt||stopping)return;
     connected=true;
     save('connected',{owned,models:models.length});
     send('status','ready',{models,owned,registerLive,latency:Math.round(performance.now()-ping)});
@@ -293,6 +355,14 @@ function bind(){
   const trusted=e=>e.sender===win.webContents&&e.senderFrame===win.webContents.mainFrame&&e.senderFrame.url===entry;
   const folders=createFolders({app,dialog,shell,win});
   ipcMain.handle('folders',(e,action,value)=>{if(!trusted(e)||stopping)throw Error('요청을 처리할 수 없습니다.');return folders(action,value);});
+  ipcMain.handle('agentStatus',e=>{
+    if(!trusted(e)||stopping)throw Error('요청할 수 없습니다.');
+    return agent.snapshot();
+  });
+  ipcMain.handle('budget',e=>{
+    if(!trusted(e)||stopping)throw Error('요청할 수 없습니다.');
+    return ledger.summary(live.status()?live.info().model:'미등록');
+  });
   ipcMain.handle('liveKey',async(e,action,key,workspace)=>{
     if(!trusted(e)||stopping)throw Error('요청할 수 없습니다.');
     if(action==='status')return live.status();
@@ -335,7 +405,15 @@ function bind(){
       return {ok:false,message:error.name==='AbortError'?'요청을 취소했습니다.':error.publicMessage||'키 설정을 처리할 수 없습니다. 저장 위치와 Windows 계정을 확인해 주세요.'};
     }
   });
-  ipcMain.handle('metrics',e=>trusted(e)&&!stopping?metrics():null);
+  ipcMain.handle('metrics',async e=>trusted(e)&&!stopping?(lastUsage=await metrics()):null);
+  ipcMain.handle('intelligence',async e=>{
+    if(!trusted(e)||stopping)throw Error('요청을 처리할 수 없습니다.');
+    const scope=await memory.projectScope();
+    const result={goals:await goalsFor(scope).list(),memory:await memory.status(),performance:latest?.snapshot()||null,
+      models:owned&&connected?await telemetry.residentModels().catch(()=>[]):[],artifacts:await artifacts.list(scope)};
+    if(scope!==await memory.projectScope())throw Error('프로젝트 변경');
+    return result;
+  });
   ipcMain.handle('bootMemory',e=>{
     if(!trusted(e)||stopping)return null;
     const os=require('node:os'),total=os.totalmem();
@@ -367,22 +445,39 @@ function bind(){
   });
   ipcMain.handle('request',async(e,task,data)=>{
     if(!trusted(e)||!connected||stopping)throw Error('서버 연결을 확인해 주세요.');
+    if(task==='memory'&&data?.action==='cancelIndex'){indexing?.abort();return !!indexing;}
     if(current)throw Error('처리 중인 요청이 있습니다.');
     const ctl=new AbortController();
     current=ctl;
     if(task==='chat'||task==='network'){warmRequest++;speed.stop();}
     try{
       switch(task){
+        case 'memory':return await manageMemory(data,ctl);
+        case 'goal':{
+          const goals=goalsFor(await memory.projectScope());
+          if(data.action==='cancel'){await goals.cancel(data.id);return {message:'목표를 취소했습니다.'};}
+          if(data.action!=='resume')throw Error('잘못된 요청');
+          const result=await goals.resume(data.id,recovery(ctl.signal));
+          return {message:'목표 상태 · '+result.state};
+        }
+        case 'artifact45':return await artifacts.open(data.id,await memory.projectScope(),recovery(ctl.signal));
         case 'developerArtifact':return await developer.artifact(data,{shell,clipboard,signal:ctl.signal,approve:(title,detail)=>askOnce(ctl.signal,title,detail)});
-        case 'history':return conversation.list();
-        case 'newChat':conversation.reset();return true;
+        case 'history':{const scope=await memory.projectScope();return conversation.list().filter(r=>(r.scope||'')===scope);}
+        case 'newChat':conversation.reset(await memory.projectScope());return true;
         case 'network':return await office.setMode(data,ctl.signal,data===true&&live.status());
         case 'chat':
-          work=createWork(ctl.signal,event=>send('work',event));
+          const scope=await memory.projectScope(),id=require('node:crypto').randomUUID();
+          agent.start();
+          work=createWork(ctl.signal,event=>{
+            if(event.state!=='finished'&&event.stage!=='input')agent.event({stage:event.stage,state:event.state,tool:event.progress?.tool});
+            send('work',event);
+          });
           const started=performance.now();
+          resources.begin(id);
+          latest=telemetry.measurement();
           let tool='대화',outcome='실패';
           try{
-            const answer=await chat(data,ctl.signal);
+            const answer=await chat(data,ctl.signal,{scope,id,goals:goalsFor(scope),parallel:lastUsage.cpu<50&&lastUsage.ram<80?4:2,perf:latest});
             const text=data.messages.at(-1).content;
             if(answer.kind==='developer')tool='개발 모드';
             if(answer.kind==='live')tool='Live';
@@ -396,13 +491,22 @@ function bind(){
             outcome=states.includes('denied')?'취소':states.some(s=>['blocked','pending','error'].includes(s))?'미확인':'응답';
             if(!ctl.signal.aborted&&typeof answer.text==='string'&&answer.text.trim()&&!states.includes('blocked')){
               const eligible=(answer.kind==='model'&&!answer.incomplete)||(['live','online'].includes(answer.kind)&&answer.historyEligible===true);
-              try{conversation.append({question:text,text:answer.text,kind:answer.kind,eligible,usage:answer.usage,incomplete:answer.incomplete});}
+              try{conversation.append({scope,question:text,text:answer.text,kind:answer.kind,eligible,usage:answer.usage,incomplete:answer.incomplete});}
               catch{answer.storageError=true;}
             }
             return answer;
           }
           catch(e){work.update('error','처리 결과 미확인');throw e;}
-          finally{catalog.record(tool,performance.now()-started,ctl.signal.aborted?'취소':outcome);work.finish();work=null;}
+          finally{
+            latest.finish();resources.end(id);
+            const result=ctl.signal.aborted?'취소':outcome;
+            try{catalog.record(tool,performance.now()-started,result);}
+            finally{
+              work.finish();work=null;
+              agent.event({stage:'verify',tool,state:result});
+              if(!agent.finish(result,onlineJobs.size>0))save('journal-error',{});
+            }
+          }
         case 'stt':return await api.transcribe(data,ctl.signal);
         case 'voices':return await speech.voices(ctl.signal);
         case 'tts':return await speech.speak(data,ctl.signal,save);

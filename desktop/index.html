@@ -133,6 +133,28 @@
     <dialog id="workPanel" aria-labelledby="workHeading">
       <div class="dialog-heading"><h2 id="workHeading">작업 관리</h2><button type="button" id="workClose" autofocus aria-label="작업 관리 닫기">닫기</button></div>
       <p id="workStatus" role="status">대기 중</p><div id="workDetail" role="region" aria-label="작업 상세" tabindex="0"></div>
+      <div id="intelligencePanel">
+        <p id="intelligenceNotice" role="status"></p>
+        <details><summary>자율 목표 · 복구</summary><div id="goalRows"></div></details>
+        <details><summary>에이전트 · 응답 성능</summary><div id="performanceRows"></div></details>
+        <details><summary>프로젝트 기억</summary>
+          <p id="memoryProject"></p><div class="work-actions"><button type="button" data-memory="select">프로젝트 선택</button><button type="button" data-memory="deselect">선택 해제</button></div>
+          <label for="memoryQuery">기억 검색</label><div class="work-actions"><input id="memoryQuery" type="search" maxlength="2000"><button type="button" data-memory="search">검색</button></div>
+          <div id="memoryMatches"></div><label for="memoryDraft">기억 내용</label><textarea id="memoryDraft" rows="2"></textarea>
+          <div class="work-actions"><button type="button" id="memorySave">기억 추가</button><button type="button" id="memoryReset" hidden>편집 취소</button><button type="button" data-memory="index">색인 재구축</button></div>
+          <button type="button" id="cancelMemoryIndex" hidden>진행 중인 색인 취소</button><div id="memoryRows"></div>
+        </details>
+        <details><summary>관련 산출물</summary><div id="artifactRows"></div></details>
+        <div id="intelligenceConfirm" hidden><p id="intelligenceQuestion"></p><div class="work-actions"><button type="button" id="intelligenceDecline">취소</button><button type="button" id="intelligenceAccept">확인</button></div></div>
+      </div>
+      <details id="agentTimeline"><summary>최근 실행 단계</summary>
+        <p id="agentStamp" role="status"></p>
+        <ol id="agentSteps" tabindex="0" aria-label="최근 실행 단계 순서"></ol>
+      </details>
+      <section id="budgetPanel" aria-labelledby="budgetTitle"><h3 id="budgetTitle">Live 월 예산</h3>
+        <p id="budgetTotals">조회 전</p><p id="budgetWarning" role="status"></p>
+        <details><summary>최근 요청별 사용량</summary><ol id="budgetRecent"></ol></details>
+      </section>
       <div class="work-actions"><button type="button" id="workPause" disabled>일시정지</button><button type="button" id="workCancel" disabled>현재 작업 취소</button><button type="button" id="workCancelAll">전체 작업 취소</button></div>
       <div class="work-actions" id="devControls" hidden><button type="button" data-manage="이전 개발 작업 이어서 진행">이어서 진행</button><button type="button" data-manage="오류 상세">오류 상세</button><button type="button" data-manage="체크포인트 복구">체크포인트 복구</button><button type="button" data-manage="이전 결과">결과 다시 보기</button></div>
       <h3>다음 작업</h3><label for="queueInput">창을 닫은 뒤 대기 상태에서 차례대로 실행할 명령</label>

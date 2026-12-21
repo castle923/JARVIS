@@ -38,7 +38,7 @@ export function step(stage,detail){
   active.terminal=['error','blocked','denied','cancel','done','pending'].includes(stage);
 }
 window.jarvis.listen('route',(stage,detail,token,n)=>{
-  if(active?.token===token&&n===active.received+1){active.received=n;step(stage,detail);}
+  if(active&&active.token===token&&n===active.received+1){active.received=n;step(stage,detail);}
 });
 export function reconcile(trail){
   if(active&&Array.isArray(trail))for(const [stage,detail] of trail.slice(active.received))step(stage,detail);
